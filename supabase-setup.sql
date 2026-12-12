@@ -19,6 +19,9 @@ create table if not exists sakal.cost_batches (
   updated_by int references sakal.users(id)
 );
 revoke all on sakal.cost_batches from public;
+-- Row Level Security on, no policies: nobody reads the table directly; the functions below
+-- run as the table owner and still work. (Supabase's SQL editor offers this as "Run and enable RLS".)
+alter table sakal.cost_batches enable row level security;
 
 -- All batches (not deleted). Admins only.
 create or replace function public.calc_get(p_token uuid) returns json
