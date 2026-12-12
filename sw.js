@@ -1,7 +1,7 @@
 // Offline support for the Sakal calculator.
 // Bump VERSION whenever index.html changes so phones pick up the new version.
-const VERSION = "sakal-v8";
-const FILES = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
+const VERSION = "sakal-v9";
+const FILES = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./config.js"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

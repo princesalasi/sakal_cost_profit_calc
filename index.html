@@ -142,6 +142,16 @@ details.pick .count { font-weight: 400; color: var(--muted); font-size: 13px; ma
 .pick-list input { width: 18px; height: 18px; accent-color: var(--brand); flex: none; }
 .pick-btns { display: flex; gap: 8px; margin-top: 8px; }
 .pick-btns button { flex: 1; }
+/* login (same names + PINs as the stock app) */
+#login { position: fixed; inset: 0; z-index: 60; background: var(--bg); display: flex; align-items: center; justify-content: center; padding: 20px; }
+#login[hidden] { display: none; }
+#login .card { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 10px; }
+#login h2 { font-size: 20px; margin: 0; text-align: center; }
+#login .pin { letter-spacing: .4em; text-align: center; font-size: 22px; }
+#login .err { color: var(--bad); font-size: 14px; min-height: 1.2em; margin: 0; text-align: center; }
+.sync { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+.sync b { color: var(--text); font-weight: 600; }
+.sync .warn { color: var(--warn-ink); background: var(--warn-bg); border-radius: 6px; padding: 2px 6px; }
 </style>
 </head>
 <body>
@@ -249,6 +259,7 @@ details.pick .count { font-weight: 400; color: var(--muted); font-size: 13px; ma
   <div class="card" id="batchList"></div>
   <div class="card">
     <h2>Backup &amp; Excel</h2>
+    <div class="sync" id="syncRow" hidden><span id="syncText"></span><button class="btn small secondary" id="logoutBtn" type="button">Log out</button></div>
     <div class="toolbar">
       <div class="field"><label for="sep">CSV format</label>
         <select id="sep">
@@ -263,7 +274,7 @@ details.pick .count { font-weight: 400; color: var(--muted); font-size: 13px; ma
       <button class="btn secondary" id="importBtn" type="button">Import CSV</button>
       <input type="file" id="importFile" accept=".csv,text/csv" hidden>
     </div>
-    <p class="note">Batches are saved on this phone/browser only. Export a CSV regularly as a backup. Import also accepts the CSV files from the old version of this calculator. To be able to import a backup again later, keep “Batch history” and all its “batch details” columns ticked.</p>
+    <p class="note" id="storageNote">Batches are saved on this phone/browser only. Export a CSV regularly as a backup. Import also accepts the CSV files from the old version of this calculator. To be able to import a backup again later, keep “Batch history” and all its “batch details” columns ticked.</p>
     <p class="note" id="installRow" hidden><button class="btn small" id="installBtn" type="button">Install as app</button> Works offline once installed.</p>
   </div>
 </section>
@@ -289,6 +300,19 @@ details.pick .count { font-weight: 400; color: var(--muted); font-size: 13px; ma
 </main>
 
 <div id="toast" role="status" aria-live="polite"></div>
+
+<div id="login" hidden>
+  <div class="card">
+    <h2>Sakal Calc</h2>
+    <p class="note" style="text-align:center;margin:0">Log in with your Sakal stock app name and PIN. Only admins can open the calculator.</p>
+    <div class="field"><label for="loginUser">Name</label><select id="loginUser"></select></div>
+    <div class="field"><label for="loginPin">PIN</label><input id="loginPin" class="pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="6"></div>
+    <p class="err" id="loginErr" role="alert"></p>
+    <button class="btn" id="loginBtn" type="button">Log in</button>
+  </div>
+</div>
+
+<script src="config.js"></script>
 
 <script>
 "use strict";
@@ -530,7 +554,7 @@ function saveBatch() {
     }
   }
   r.updated = Date.now();
-  if (!store(LS_BATCHES, batches)) return;
+  if (!saveBatches([r.id], [])) return;
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   toast("Batch " + r.batch + " saved – see History");
   newBatch();
@@ -712,7 +736,7 @@ function deleteBatches(ids) {
   if (!confirm("Delete " + what + "?")) return;
   const before = batches.slice();
   batches = batches.filter(x => !ids.includes(x.id));
-  store(LS_BATCHES, batches);
+  saveBatches([], ids);
   if (ids.includes(editingId)) setEditing(null);
   selected.clear(); selectMode = false;
   renderAll();
@@ -720,7 +744,7 @@ function deleteBatches(ids) {
     // put back only the deleted ones (keep anything saved in the meantime)
     const keep = new Set(batches.map(b => b.id));
     batches = before.filter(b => keep.has(b.id) || ids.includes(b.id)).concat(batches.filter(b => !before.some(o => o.id === b.id)));
-    store(LS_BATCHES, batches);
+    saveBatches(ids, []);
     renderAll();
     toast("Restored");
   });
@@ -906,15 +930,16 @@ function importRows(rows, filename) {
 }
 
 function mergeImported(list) {
-  let added = 0, replaced = 0;
+  let added = 0, replaced = 0; const changed = [];
   list.forEach(r => {
     const key = x => x.batch ? "b|" + x.year + "|" + x.batch : "d|" + x.date + "|" + Math.round(compute(x).totalCost);
     const i = batches.findIndex(b => key(b) === key(r));
     r.updated = Date.now();
     if (i >= 0) { r.id = batches[i].id; r.created = batches[i].created; batches[i] = r; replaced++; }
     else { r.id = "b" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); r.created = Date.now(); batches.push(r); added++; }
+    changed.push(r.id);
   });
-  store(LS_BATCHES, batches);
+  saveBatches(changed, []);
   return { added, replaced };
 }
 
@@ -1188,6 +1213,163 @@ let deferredPrompt = null;
 window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); deferredPrompt = e; $("installRow").hidden = false; });
 $("installBtn").addEventListener("click", async () => { if (!deferredPrompt) return; deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt = null; $("installRow").hidden = true; });
 
+/* ---------------- online storage ----------------
+   Batches live in the stock app's Supabase database (table sakal.cost_batches, see supabase-setup.sql).
+   Log in = same name + PIN as the stock app; only admins get in.
+   This phone keeps a copy, so the app opens and saves offline; changes wait in a queue
+   ("pending") and are uploaded as soon as there is internet. */
+const CFG = window.SAKAL_CONFIG && window.SAKAL_CONFIG.url ? window.SAKAL_CONFIG : null;
+const LS_AUTH = "sakal.calc.auth.v1";       // { token, name, at }
+const LS_PENDING = "sakal.calc.pending.v1"; // { save: {id: updated}, del: [ids] }
+const LS_MIGRATED = "sakal.calc.migrated.v1";
+const SESSION_DAYS = 14;                     // ask for the PIN again after 2 weeks, like the stock app
+let auth = load(LS_AUTH, null);
+let pending = Object.assign({ save: {}, del: [] }, load(LS_PENDING, {}));
+let sync = { busy: false, offline: false, error: "", last: 0 };
+
+function saveBatches(savedIds, deletedIds) {
+  savedIds.forEach(id => { const b = batches.find(x => x.id === id); if (b) { pending.save[id] = b.updated || 0; pending.del = pending.del.filter(x => x !== id); } });
+  deletedIds.forEach(id => { delete pending.save[id]; if (!pending.del.includes(id)) pending.del.push(id); });
+  const ok = store(LS_BATCHES, batches);
+  store(LS_PENDING, pending);
+  flush();
+  return ok;
+}
+async function rpc(fn, args) {
+  const headers = { "Content-Type": "application/json", apikey: CFG.key };
+  if ((CFG.key || "").split(".").length === 3) headers.Authorization = "Bearer " + CFG.key;
+  let res;
+  try { res = await fetch(CFG.url.replace(/\/+$/, "") + "/rest/v1/rpc/" + fn, { method: "POST", headers, body: JSON.stringify(args || {}) }); }
+  catch (e) { const err = new Error("No internet connection"); err.offline = true; throw err; }
+  const txt = await res.text(); let data = null; try { data = txt ? JSON.parse(txt) : null; } catch (e) {}
+  if (!res.ok) {
+    const err = new Error((data && data.message) || "Server error " + res.status);
+    err.auth = /NOT_LOGGED_IN|Only an admin/.test(err.message);
+    throw err;
+  }
+  return data;
+}
+function syncFailed(e) {
+  sync.offline = !!e.offline; sync.error = e.offline ? "" : e.message;
+  if (e.auth) { auth = null; store(LS_AUTH, null); showLogin(/admin/.test(e.message) ? "Only admins can use the calculator." : "Please log in again."); }
+}
+// Upload waiting changes
+async function flush() {
+  if (!CFG || !auth || sync.busy) { renderSync(); return; }
+  const del = pending.del.slice(), save = Object.keys(pending.save);
+  if (!del.length && !save.length) { renderSync(); return; }
+  sync.busy = true; renderSync();
+  try {
+    if (del.length) {
+      await rpc("calc_delete", { p_token: auth.token, p_ids: del });
+      pending.del = pending.del.filter(id => !del.includes(id));
+    }
+    for (let i = 0; i < save.length; i += 200) {
+      const part = save.slice(i, i + 200).map(id => batches.find(b => b.id === id)).filter(Boolean);
+      const sent = part.map(b => [b.id, b.updated || 0]);
+      if (part.length) await rpc("calc_save", { p_token: auth.token, p_batches: part });
+      // forget only what was sent; a batch changed again meanwhile stays queued
+      sent.forEach(([id, u]) => { if (pending.save[id] === u) delete pending.save[id]; });
+      save.slice(i, i + 200).forEach(id => { if (!batches.some(b => b.id === id)) delete pending.save[id]; });
+    }
+    store(LS_PENDING, pending);
+    sync.offline = false; sync.error = "";
+  } catch (e) { syncFailed(e); }
+  sync.busy = false; renderSync();
+  if (!sync.offline && !sync.error && (pending.del.length || Object.keys(pending.save).length)) flush();
+}
+// Download all batches; keep local changes that are still waiting to be uploaded
+async function pull() {
+  if (!CFG || !auth) return;
+  try {
+    const d = await rpc("calc_get", { p_token: auth.token });
+    const server = d.batches || [];
+    const byId = new Map(server.map(b => [b.id, b]));
+    if (!load(LS_MIGRATED, false)) {
+      // first login on this phone: upload the batches it already has (skip ones the database already holds)
+      const key = b => (b.year || "") + "|" + (b.batch || "") + "|" + (b.date || "");
+      const serverKeys = new Set(server.map(key));
+      batches.forEach(b => { if (!byId.has(b.id) && !serverKeys.has(key(b))) pending.save[b.id] = b.updated || 0; });
+      store(LS_MIGRATED, true);
+    }
+    Object.keys(pending.save).forEach(id => { const b = batches.find(x => x.id === id); if (b) byId.set(id, b); });
+    pending.del.forEach(id => byId.delete(id));
+    batches = [...byId.values()];
+    store(LS_BATCHES, batches); store(LS_PENDING, pending);
+    auth.name = d.me && d.me.name || auth.name;
+    sync.offline = false; sync.error = ""; sync.last = Date.now();
+    if (editingId && !batches.some(b => b.id === editingId)) setEditing(null);
+    renderPeriodFilters(); renderHistory(); renderTrends();
+    flush();
+  } catch (e) { syncFailed(e); renderSync(); }
+}
+function renderSync() {
+  const row = $("syncRow"); if (!row) return;
+  row.hidden = !CFG || !auth;
+  $("storageNote").textContent = CFG
+    ? "Batches are saved online in the Sakal database and open on any admin's phone. CSV export is an extra copy you keep yourself."
+    : "Batches are saved on this phone/browser only. Export a CSV regularly as a backup.";
+  if (!auth) return;
+  const n = pending.del.length + Object.keys(pending.save).length;
+  const t = $("syncText"); t.innerHTML = "";
+  const who = document.createElement("span"); who.append("Logged in as "); const b = document.createElement("b"); b.textContent = auth.name || ""; who.append(b);
+  const st = document.createElement("span");
+  if (sync.error) { st.className = "warn"; st.textContent = "Not saved online: " + sync.error; }
+  else if (n && sync.offline) { st.className = "warn"; st.textContent = n + (n === 1 ? " change waits" : " changes wait") + " for internet"; }
+  else if (n || sync.busy) st.textContent = "Saving online…";
+  else st.textContent = "All saved online";
+  t.append(who, " · ", st);
+}
+
+function showLogin(msg) {
+  const box = $("login"), sel = $("loginUser");
+  box.hidden = false; $("loginErr").textContent = msg || ""; $("loginPin").value = "";
+  sel.innerHTML = ""; sel.add(new Option("Loading names…", ""));
+  rpc("list_users").then(list => {
+    sel.innerHTML = ""; sel.add(new Option("Choose your name", ""));
+    (list || []).forEach(u => sel.add(new Option(u.name, u.id)));
+    const last = load(LS_AUTH + ".last", "");
+    if (last && [...sel.options].some(o => o.value === String(last))) { sel.value = String(last); $("loginPin").focus(); }
+  }).catch(e => { sel.innerHTML = ""; sel.add(new Option("–", "")); $("loginErr").textContent = e.offline ? "No internet. Connect to log in." : e.message; });
+}
+async function doLogin() {
+  const uid = $("loginUser").value, pin = $("loginPin").value.trim(), err = $("loginErr"), btn = $("loginBtn");
+  if (!uid) { err.textContent = "Choose your name."; return; }
+  if (!/^\d{4,6}$/.test(pin)) { err.textContent = "Enter your PIN."; return; }
+  btn.disabled = true; err.textContent = "";
+  try {
+    const d = await rpc("login", { p_user_id: +uid, p_pin: pin });
+    if (!d || !d.ok) { err.textContent = (d && d.error) || "Could not log in."; $("loginPin").value = ""; return; }
+    if (!d.user.is_admin) { rpc("logout", { p_token: d.token }).catch(() => {}); err.textContent = "Only admins can use the calculator."; $("loginPin").value = ""; return; }
+    auth = { token: d.token, name: d.user.name, at: Date.now() };
+    store(LS_AUTH, auth); store(LS_AUTH + ".last", uid);
+    $("login").hidden = true;
+    await pull();
+  } catch (e) { err.textContent = e.offline ? "No internet. Connect to log in." : e.message; }
+  finally { btn.disabled = false; }
+}
+async function doLogout() {
+  const n = pending.del.length + Object.keys(pending.save).length;
+  if (!confirm(n ? n + " change(s) are not saved online yet and will be lost. Log out anyway?" : "Log out? The batches stay online; this phone forgets them until you log in again.")) return;
+  if (auth) rpc("logout", { p_token: auth.token }).catch(() => {});
+  auth = null; store(LS_AUTH, null);
+  batches = []; pending = { save: {}, del: [] };
+  store(LS_BATCHES, batches); store(LS_PENDING, pending); store(LS_MIGRATED, true);
+  newBatch(); renderAll(); showLogin();
+}
+function startOnline() {
+  if (!CFG) { renderSync(); return; }
+  if (!auth || !auth.token || Date.now() - (auth.at || 0) > SESSION_DAYS * 864e5) { auth = null; showLogin(); return; }
+  renderSync(); pull();
+  setInterval(() => { if (document.visibilityState === "visible" && auth) pull(); }, 60000);
+}
+$("loginBtn").addEventListener("click", doLogin);
+$("loginPin").addEventListener("keydown", e => { if (e.key === "Enter") doLogin(); });
+$("loginPin").addEventListener("input", e => { e.target.value = e.target.value.replace(/\D/g, "").slice(0, 6); });
+$("logoutBtn").addEventListener("click", doLogout);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && auth) pull(); });
+window.addEventListener("online", () => { if (auth) { flush(); pull(); } });
+
 /* ---------------- start ---------------- */
 (function init() {
   // CSV separator default: semicolon if this device uses decimal commas
@@ -1206,6 +1388,7 @@ $("installBtn").addEventListener("click", async () => { if (!deferredPrompt) ret
   }
   Object.keys(PICKERS).forEach(buildPicker);
   renderAll();
+  startOnline();
 })();
 
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
