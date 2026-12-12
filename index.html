@@ -509,6 +509,9 @@ function saveBatch() {
   if (!r.boxes && !r.plantain) { toast("Enter at least the plantain cost or boxes produced"); return; }
   if (!r.batch) r.batch = defaultBatchNo(r.date, editingId);
   if (editingId) {
+    if (batches.some(b => b.id !== editingId && b.year === r.year && String(b.batch) === r.batch)) {
+      toast("Batch " + r.batch + " of " + r.year + " already exists – use another number"); return;
+    }
     const i = batches.findIndex(b => b.id === editingId);
     const old = batches[i];
     r.id = editingId; r.created = old ? old.created : Date.now();
@@ -538,9 +541,10 @@ function saveBatch() {
 function sortedBatches(list) {
   return list.slice().sort((a, b) => (a.date || "").localeCompare(b.date || "") || (parseInt(a.batch, 10) || 0) - (parseInt(b.batch, 10) || 0) || (a.created || 0) - (b.created || 0));
 }
-// Which year / month / week a batch belongs to (week = the batch's calendar week)
+// Which year / month / week a batch belongs to (week = the batch's calendar week).
+// Year comes from the date, so 29 Dec 2025 counts in 2025 even when its week is week 1 of 2026.
 function periodKey(b, kind) {
-  if (kind === "year") return String(b.year || (b.date || "").slice(0, 4));
+  if (kind === "year") return (b.date || "").slice(0, 4) || String(b.year || "");
   if (kind === "month") return (b.date || "").slice(0, 7);
   if (kind === "week") return (b.year || "") + "-W" + String(b.week || 0).padStart(2, "0");
   return "";
@@ -1031,8 +1035,11 @@ function drawChart(wrap, opts) {
   hit.addEventListener("pointermove", show);
   hit.addEventListener("pointerdown", show);
   hit.addEventListener("pointerleave", e => { if (e.pointerType === "mouse") hide(); });
-  document.addEventListener("pointerdown", e => { if (!wrap.contains(e.target)) hide(); });
+  wrap._hideTip = hide; // one page-wide listener (below) closes tips; adding one per draw piled them up
 }
+document.addEventListener("pointerdown", e => {
+  document.querySelectorAll(".chart-wrap").forEach(w => { if (w._hideTip && !w.contains(e.target)) w._hideTip(); });
+});
 
 function renderTrends() {
   const list = filtered();
