@@ -100,6 +100,8 @@ button.btn.danger { background: transparent; color: var(--bad); border: 1px soli
 .batch .btns { display: flex; gap: 6px; margin-top: 6px; justify-content: flex-end; }
 .toolbar { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; margin-bottom: 10px; }
 .toolbar .field { flex: 1; min-width: 140px; }
+.periodBar .field { min-width: 130px; }
+.periodBar .perCustom { min-width: 150px; }
 .empty { text-align: center; color: var(--muted); padding: 24px 8px; }
 #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #222; color: #fff; padding: 10px 16px; border-radius: 8px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 50; max-width: 90vw; text-align: center; }
 #toast.show { opacity: 1; }
@@ -236,8 +238,11 @@ details.pick .count { font-weight: 400; color: var(--muted); font-size: 13px; ma
 
 <!-- ================= HISTORY ================= -->
 <section class="tab" id="tab-history" hidden>
-  <div class="toolbar">
-    <div class="field"><label for="yearFilterH">Year</label><select id="yearFilterH" class="yearFilter"></select></div>
+  <div class="toolbar periodBar">
+    <div class="field"><label for="perKindH">Show</label><select id="perKindH" class="perKind"><option value="all">All time</option><option value="year">Year</option><option value="month">Month</option><option value="week">Week</option><option value="custom">Custom dates</option></select></div>
+    <div class="field perValF"><label for="perValH" class="perValL">Year</label><select id="perValH" class="perVal"></select></div>
+    <div class="field perCustom"><label for="perFromH">From</label><input type="date" id="perFromH" class="perFrom"></div>
+    <div class="field perCustom"><label for="perToH">To</label><input type="date" id="perToH" class="perTo"></div>
   </div>
   <details class="card pick" id="pickHist"></details>
   <div class="tiles" id="tiles"></div>
@@ -265,11 +270,14 @@ details.pick .count { font-weight: 400; color: var(--muted); font-size: 13px; ma
 
 <!-- ================= TRENDS ================= -->
 <section class="tab" id="tab-trends" hidden>
-  <div class="toolbar">
-    <div class="field"><label for="yearFilterT">Year</label><select id="yearFilterT" class="yearFilter"></select></div>
+  <div class="toolbar periodBar">
+    <div class="field"><label for="perKindT">Show</label><select id="perKindT" class="perKind"><option value="all">All time</option><option value="year">Year</option><option value="month">Month</option><option value="week">Week</option><option value="custom">Custom dates</option></select></div>
+    <div class="field perValF"><label for="perValT" class="perValL">Year</label><select id="perValT" class="perVal"></select></div>
+    <div class="field perCustom"><label for="perFromT">From</label><input type="date" id="perFromT" class="perFrom"></div>
+    <div class="field perCustom"><label for="perToT">To</label><input type="date" id="perToT" class="perTo"></div>
   </div>
   <details class="card pick" id="pickTrend"></details>
-  <div id="trendsEmpty" class="card empty" hidden>Save at least 2 batches to see trends.</div>
+  <div id="trendsEmpty" class="card empty" hidden>Trends need at least 2 batches in the chosen period.</div>
   <div id="trendsBody">
     <div class="card" id="cardProfit"><h2>Profit per batch (GHS)</h2><div class="chart-wrap" id="chProfit"></div></div>
     <div class="card" id="cardPack"><h2>Cost vs. selling price per pack (GHS)</h2><div class="chart-wrap" id="chPack"></div></div>
@@ -296,6 +304,9 @@ function store(key, val) {
 }
 let batches = load(LS_BATCHES, []);
 let settings = Object.assign({ sep: null, targetMargin: "30", year: "all" }, load(LS_SETTINGS, {}));
+// Period filter for History and Trends: all time, a year, a month, a week or custom dates.
+// Older versions only had a year filter (settings.year); carry it over once.
+if (!settings.period) settings.period = settings.year && settings.year !== "all" ? { kind: "year", val: String(settings.year) } : { kind: "all" };
 // Things the user switched OFF (so anything new is shown by default)
 settings.hide = Object.assign({ csv: [], hist: [], trend: [] }, settings.hide || {});
 const shown = (group, key) => !settings.hide[group].includes(key);
@@ -527,18 +538,64 @@ function saveBatch() {
 function sortedBatches(list) {
   return list.slice().sort((a, b) => (a.date || "").localeCompare(b.date || "") || (parseInt(a.batch, 10) || 0) - (parseInt(b.batch, 10) || 0) || (a.created || 0) - (b.created || 0));
 }
-function filtered() {
-  const y = settings.year;
-  return sortedBatches(y === "all" ? batches : batches.filter(b => String(b.year) === y));
+// Which year / month / week a batch belongs to (week = the batch's calendar week)
+function periodKey(b, kind) {
+  if (kind === "year") return String(b.year || (b.date || "").slice(0, 4));
+  if (kind === "month") return (b.date || "").slice(0, 7);
+  if (kind === "week") return (b.year || "") + "-W" + String(b.week || 0).padStart(2, "0");
+  return "";
 }
-function renderYearFilters() {
-  const years = [...new Set(batches.map(b => b.year))].sort((a, b) => b - a);
-  if (settings.year !== "all" && !years.map(String).includes(settings.year)) settings.year = "all";
-  document.querySelectorAll(".yearFilter").forEach(sel => {
+function periodLabel(kind, key) {
+  if (kind === "month") { const [y, m] = key.split("-").map(Number); return new Date(y, m - 1, 1).toLocaleDateString("en-GB", { month: "long", year: "numeric" }); }
+  if (kind === "week") { const [y, w] = key.split("-W"); return "Week " + (+w) + ", " + y; }
+  return key;
+}
+function periodOptions(kind) {
+  return [...new Set(batches.map(b => periodKey(b, kind)).filter(k => k && !/^-|-W00$/.test(k)))].sort().reverse();
+}
+function filtered() {
+  const p = settings.period;
+  if (p.kind === "all") return sortedBatches(batches);
+  if (p.kind === "custom") return sortedBatches(batches.filter(b => (b.date || "") >= (p.from || "") && (b.date || "") <= (p.to || "9999")));
+  return sortedBatches(batches.filter(b => periodKey(b, p.kind) === p.val));
+}
+// Text for the CSV summary and file name
+function periodText() {
+  const p = settings.period;
+  if (p.kind === "all") return "All time";
+  if (p.kind === "custom") return niceDate(p.from) + " to " + niceDate(p.to);
+  return periodLabel(p.kind, p.val);
+}
+function periodSlug() {
+  const p = settings.period;
+  if (p.kind === "all") return "all_time";
+  if (p.kind === "custom") return p.from + "_to_" + p.to;
+  return p.val;
+}
+function renderPeriodFilters() {
+  const p = settings.period;
+  if (!["all", "year", "month", "week", "custom"].includes(p.kind)) p.kind = "all";
+  const opts = p.kind === "all" || p.kind === "custom" ? [] : periodOptions(p.kind);
+  if (opts.length && !opts.includes(p.val)) p.val = opts[0];
+  if (p.kind === "custom") {
+    const dates = batches.map(b => b.date).filter(Boolean).sort();
+    if (!p.from) p.from = dates[0] || todayISO().slice(0, 8) + "01";
+    if (!p.to) p.to = todayISO();
+    if (p.to < p.from) [p.from, p.to] = [p.to, p.from];
+  }
+  document.querySelectorAll(".periodBar").forEach(bar => {
+    bar.querySelector(".perKind").value = p.kind;
+    const valF = bar.querySelector(".perValF"), sel = bar.querySelector(".perVal");
+    valF.hidden = p.kind === "all" || p.kind === "custom";
+    bar.querySelector(".perValL").textContent = { year: "Year", month: "Month", week: "Week" }[p.kind] || "";
     sel.innerHTML = "";
-    const all = new Option("All years", "all"); sel.add(all);
-    years.forEach(y => sel.add(new Option(String(y), String(y))));
-    sel.value = settings.year;
+    if (!opts.length) sel.add(new Option("No batches yet", ""));
+    opts.forEach(k => sel.add(new Option(periodLabel(p.kind, k), k)));
+    sel.value = p.val || "";
+    bar.querySelectorAll(".perCustom").forEach(f => f.hidden = p.kind !== "custom");
+    const fr = bar.querySelector(".perFrom"), to = bar.querySelector(".perTo");
+    if (document.activeElement !== fr) fr.value = p.from || "";
+    if (document.activeElement !== to) to.value = p.to || "";
   });
 }
 function tile(k, v, cls) {
@@ -564,7 +621,7 @@ function renderHistory() {
   const box = $("batchList"); box.innerHTML = "";
   if (!list.length) {
     const e = document.createElement("div"); e.className = "empty";
-    e.textContent = batches.length ? "No batches in this year." : "No saved batches yet. Fill in the calculator and tap “Save batch”.";
+    e.textContent = batches.length ? "No batches in this period." : "No saved batches yet. Fill in the calculator and tap “Save batch”.";
     box.append(e); return;
   }
   // header: title + "Select" toggle; select bar when selecting
@@ -708,7 +765,7 @@ function exportCSV() {
   if (!doSum && !doBatches && !doTrends) { toast("Tick at least one section to export"); return; }
   const row = cells => cells.join(sep);
   const out = [];
-  const yearTxt = settings.year === "all" ? "All years" : settings.year;
+  const yearTxt = periodText();
 
   if (doSum) {
     let rev = 0, prof = 0, packs = 0, cost = 0;
@@ -748,8 +805,7 @@ function exportCSV() {
   const blob = new Blob(["\ufeff" + out.join("\r\n")], { type: "text/csv;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  const y = settings.year === "all" ? "all_years" : settings.year;
-  a.download = "sakal_batches_" + y + "_" + todayISO() + ".csv";
+  a.download = "sakal_batches_" + periodSlug() + "_" + todayISO() + ".csv";
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   const parts = [doSum && "summary", doBatches && list.length + " batches", doTrends && "trend data"].filter(Boolean);
@@ -1089,7 +1145,7 @@ function showTab(name) {
   if (name === "history") renderHistory();
 }
 function renderAll() {
-  renderYearFilters(); renderHistory(); renderTrends(); update();
+  renderPeriodFilters(); renderHistory(); renderTrends(); update();
 }
 
 document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -1105,9 +1161,13 @@ $("targetMargin").addEventListener("input", () => { settings.targetMargin = $("t
 $("saveBtn").addEventListener("click", saveBatch);
 $("newBtn").addEventListener("click", () => { if (editingId) toast("Stopped editing"); newBatch(); });
 $("cancelEdit").addEventListener("click", newBatch);
-document.querySelectorAll(".yearFilter").forEach(sel => sel.addEventListener("change", () => {
-  settings.year = sel.value; store(LS_SETTINGS, settings); renderYearFilters(); renderHistory(); renderTrends();
-}));
+function periodChanged() { store(LS_SETTINGS, settings); renderPeriodFilters(); renderHistory(); renderTrends(); }
+document.querySelectorAll(".periodBar").forEach(bar => {
+  bar.querySelector(".perKind").addEventListener("change", e => { settings.period = { ...settings.period, kind: e.target.value, val: "" }; periodChanged(); });
+  bar.querySelector(".perVal").addEventListener("change", e => { settings.period.val = e.target.value; periodChanged(); });
+  bar.querySelector(".perFrom").addEventListener("change", e => { if (e.target.value) { settings.period.from = e.target.value; periodChanged(); } });
+  bar.querySelector(".perTo").addEventListener("change", e => { if (e.target.value) { settings.period.to = e.target.value; periodChanged(); } });
+});
 $("sep").addEventListener("change", () => { settings.sep = $("sep").value; store(LS_SETTINGS, settings); });
 $("exportBtn").addEventListener("click", exportCSV);
 $("importBtn").addEventListener("click", () => $("importFile").click());
