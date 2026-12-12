@@ -3,7 +3,9 @@
 --
 -- Adds the calculator's batches to the SAME Supabase project as the stock app
 -- (sakal_stocks). Uses the stock app's people and PINs: only ADMINS can open
--- the calculator. Nothing in the stock app is changed.
+-- the calculator. Login = type your name + PIN (no list of names is shown);
+-- each device then stays logged in (renewed for a year every time it is used).
+-- Nothing in the stock app is changed.
 --
 -- Run ONCE: supabase.com → the Sakal project → SQL Editor → New query →
 -- paste this whole file → Run. Safe to run again (it only adds/updates).
@@ -23,12 +25,43 @@ revoke all on sakal.cost_batches from public;
 -- run as the table owner and still work. (Supabase's SQL editor offers this as "Run and enable RLS".)
 alter table sakal.cost_batches enable row level security;
 
--- All batches (not deleted). Admins only.
+-- Log in by typing name + PIN. Same 5-tries / 15-minute lock as the stock app.
+-- A wrong name and a wrong PIN give the same answer, so names can't be guessed one by one.
+create or replace function public.calc_login(p_name text, p_pin text) returns json
+language plpgsql security definer set search_path = sakal, public as $$
+declare u sakal.users; t uuid;
+begin
+  select * into u from sakal.users where lower(btrim(name)) = lower(btrim(coalesce(p_name, ''))) and active;
+  if not found then
+    perform extensions.crypt(coalesce(p_pin, ''), extensions.gen_salt('bf')); -- same wait as a real check
+    return json_build_object('ok', false, 'error', 'Wrong name or PIN');
+  end if;
+  if u.locked_until is not null and u.locked_until > now() then
+    return json_build_object('ok', false, 'error', 'Too many wrong tries. Try again in ' ||
+      greatest(1, ceil(extract(epoch from (u.locked_until - now())) / 60))::int || ' minute(s).');
+  end if;
+  if p_pin is null or u.pin_hash <> extensions.crypt(p_pin, u.pin_hash) then
+    if u.failed + 1 >= 5 then
+      update sakal.users set failed = 0, locked_until = now() + interval '15 minutes' where id = u.id;
+      insert into sakal.events(user_id, action, details) values (u.id, 'locked', '5 wrong PINs in the calculator – locked for 15 minutes');
+    else
+      update sakal.users set failed = failed + 1 where id = u.id;
+    end if;
+    return json_build_object('ok', false, 'error', 'Wrong name or PIN');
+  end if;
+  update sakal.users set failed = 0, locked_until = null where id = u.id;
+  if not u.is_admin then return json_build_object('ok', false, 'error', 'Only admins can use the calculator'); end if;
+  insert into sakal.sessions(user_id, expires_at) values (u.id, now() + interval '1 year') returning token into t;
+  return json_build_object('ok', true, 'token', t, 'user', json_build_object('id', u.id, 'name', u.name));
+end $$;
+
+-- All batches (not deleted). Admins only. Each call keeps this device logged in for another year.
 create or replace function public.calc_get(p_token uuid) returns json
-language plpgsql stable security definer set search_path = sakal, public as $$
+language plpgsql volatile security definer set search_path = sakal, public as $$
 declare u sakal.users;
 begin
   u := sakal.me(p_token); perform sakal.need_admin(u);
+  update sakal.sessions set expires_at = greatest(expires_at, now() + interval '1 year') where token = p_token;
   return json_build_object(
     'me', json_build_object('id', u.id, 'name', u.name),
     'batches', (select coalesce(json_agg(b.data || jsonb_build_object('id', b.id) order by b.id), '[]')
@@ -69,7 +102,7 @@ begin
   return json_build_object('ok', true, 'deleted', n);
 end $$;
 
-revoke all on function public.calc_get(uuid), public.calc_save(uuid, jsonb), public.calc_delete(uuid, jsonb) from public;
-grant execute on function public.calc_get(uuid), public.calc_save(uuid, jsonb), public.calc_delete(uuid, jsonb) to anon, authenticated;
+revoke all on function public.calc_login(text, text), public.calc_get(uuid), public.calc_save(uuid, jsonb), public.calc_delete(uuid, jsonb) from public;
+grant execute on function public.calc_login(text, text), public.calc_get(uuid), public.calc_save(uuid, jsonb), public.calc_delete(uuid, jsonb) to anon, authenticated;
 
 select 'Calculator storage ready' as result;

@@ -304,8 +304,8 @@ details.pick .count { font-weight: 400; color: var(--muted); font-size: 13px; ma
 <div id="login" hidden>
   <div class="card">
     <h2>Sakal Calc</h2>
-    <p class="note" style="text-align:center;margin:0">Log in with your Sakal stock app name and PIN. Only admins can open the calculator.</p>
-    <div class="field"><label for="loginUser">Name</label><select id="loginUser"></select></div>
+    <p class="note" style="text-align:center;margin:0">Type your Sakal stock app name and PIN. Only admins can open the calculator. This device stays logged in.</p>
+    <div class="field"><label for="loginUser">Name</label><input id="loginUser" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"></div>
     <div class="field"><label for="loginPin">PIN</label><input id="loginPin" class="pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="6"></div>
     <p class="err" id="loginErr" role="alert"></p>
     <button class="btn" id="loginBtn" type="button">Log in</button>
@@ -1222,7 +1222,6 @@ const CFG = window.SAKAL_CONFIG && window.SAKAL_CONFIG.url ? window.SAKAL_CONFIG
 const LS_AUTH = "sakal.calc.auth.v1";       // { token, name, at }
 const LS_PENDING = "sakal.calc.pending.v1"; // { save: {id: updated}, del: [ids] }
 const LS_MIGRATED = "sakal.calc.migrated.v1";
-const SESSION_DAYS = 14;                     // ask for the PIN again after 2 weeks, like the stock app
 let auth = load(LS_AUTH, null);
 let pending = Object.assign({ save: {}, del: [] }, load(LS_PENDING, {}));
 let sync = { busy: false, offline: false, error: "", last: 0 };
@@ -1321,28 +1320,21 @@ function renderSync() {
   t.append(who, " · ", st);
 }
 
+// Name is typed, never listed, so nobody can see who has an account
 function showLogin(msg) {
-  const box = $("login"), sel = $("loginUser");
-  box.hidden = false; $("loginErr").textContent = msg || ""; $("loginPin").value = "";
-  sel.innerHTML = ""; sel.add(new Option("Loading names…", ""));
-  rpc("list_users").then(list => {
-    sel.innerHTML = ""; sel.add(new Option("Choose your name", ""));
-    (list || []).forEach(u => sel.add(new Option(u.name, u.id)));
-    const last = load(LS_AUTH + ".last", "");
-    if (last && [...sel.options].some(o => o.value === String(last))) { sel.value = String(last); $("loginPin").focus(); }
-  }).catch(e => { sel.innerHTML = ""; sel.add(new Option("–", "")); $("loginErr").textContent = e.offline ? "No internet. Connect to log in." : e.message; });
+  $("login").hidden = false; $("loginErr").textContent = msg || ""; $("loginPin").value = "";
+  setTimeout(() => $("loginUser").focus(), 50);
 }
 async function doLogin() {
-  const uid = $("loginUser").value, pin = $("loginPin").value.trim(), err = $("loginErr"), btn = $("loginBtn");
-  if (!uid) { err.textContent = "Choose your name."; return; }
+  const name = $("loginUser").value.trim(), pin = $("loginPin").value.trim(), err = $("loginErr"), btn = $("loginBtn");
+  if (!name) { err.textContent = "Type your name."; return; }
   if (!/^\d{4,6}$/.test(pin)) { err.textContent = "Enter your PIN."; return; }
   btn.disabled = true; err.textContent = "";
   try {
-    const d = await rpc("login", { p_user_id: +uid, p_pin: pin });
+    const d = await rpc("calc_login", { p_name: name, p_pin: pin });
     if (!d || !d.ok) { err.textContent = (d && d.error) || "Could not log in."; $("loginPin").value = ""; return; }
-    if (!d.user.is_admin) { rpc("logout", { p_token: d.token }).catch(() => {}); err.textContent = "Only admins can use the calculator."; $("loginPin").value = ""; return; }
     auth = { token: d.token, name: d.user.name, at: Date.now() };
-    store(LS_AUTH, auth); store(LS_AUTH + ".last", uid);
+    store(LS_AUTH, auth); $("loginUser").value = "";
     $("login").hidden = true;
     await pull();
   } catch (e) { err.textContent = e.offline ? "No internet. Connect to log in." : e.message; }
@@ -1350,7 +1342,7 @@ async function doLogin() {
 }
 async function doLogout() {
   const n = pending.del.length + Object.keys(pending.save).length;
-  if (!confirm(n ? n + " change(s) are not saved online yet and will be lost. Log out anyway?" : "Log out? The batches stay online; this phone forgets them until you log in again.")) return;
+  if (!confirm(n ? n + " change(s) are not saved online yet and will be lost. Log out anyway?" : "Log out? The batches stay online; this device forgets them until you log in again.")) return;
   if (auth) rpc("logout", { p_token: auth.token }).catch(() => {});
   auth = null; store(LS_AUTH, null);
   batches = []; pending = { save: {}, del: [] };
@@ -1359,12 +1351,14 @@ async function doLogout() {
 }
 function startOnline() {
   if (!CFG) { renderSync(); return; }
-  if (!auth || !auth.token || Date.now() - (auth.at || 0) > SESSION_DAYS * 864e5) { auth = null; showLogin(); return; }
+  // stays logged in on this device; the server renews the login for a year each time the app syncs
+  if (!auth || !auth.token) { auth = null; showLogin(); return; }
   renderSync(); pull();
   setInterval(() => { if (document.visibilityState === "visible" && auth) pull(); }, 60000);
 }
 $("loginBtn").addEventListener("click", doLogin);
 $("loginPin").addEventListener("keydown", e => { if (e.key === "Enter") doLogin(); });
+$("loginUser").addEventListener("keydown", e => { if (e.key === "Enter") $("loginPin").focus(); });
 $("loginPin").addEventListener("input", e => { e.target.value = e.target.value.replace(/\D/g, "").slice(0, 6); });
 $("logoutBtn").addEventListener("click", doLogout);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && auth) pull(); });
